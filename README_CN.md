@@ -182,14 +182,6 @@ nudge daemon app install --login-item
 nudge daemon app open
 ```
 
-脚本会写入：
-
-- `~/Library/LaunchAgents/com.nudge.morning.plist`
-- `~/Library/LaunchAgents/com.nudge.daily-sync.plist`
-- `~/Library/LaunchAgents/com.nudge.evening.plist`
-- `~/Library/LaunchAgents/com.nudge.agent.plist`
-
-日志目录：`~/Library/Logs/`
 
 ## 配置示例
 
