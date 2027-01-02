@@ -22,6 +22,7 @@ from nudge.apple.notes import (
 )
 from nudge.commands.agent import (
     MAX_AGENT_ACTIONS,
+    _configure_agent_state,
     apply_agent_request,
     apply_action_status,
     check_local_auth,
@@ -52,6 +53,8 @@ def serve_command(config_path):
     messages.
     """
     config = load_config(config_path)
+    if config_path:
+        _configure_agent_state(config)
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

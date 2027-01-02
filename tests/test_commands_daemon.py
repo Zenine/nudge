@@ -17,8 +17,8 @@ def run_daemon_command(args, home_dir, **kwargs):
 
 
 def _patch_agent_request_success(monkeypatch, base_payload=None):
-    def _stub(request, config):
-        del config
+    def _stub(request, config, queue_request_id=None):
+        del config, queue_request_id
         return ({
             "ok": True,
             "request_id": request.get("request_id"),
@@ -112,7 +112,7 @@ def test_daemon_run_config_path_is_used_for_agent_apply(monkeypatch, tmp_path):
         assert path == str(config_path)
         return config
 
-    def _stub(request, config):
+    def _stub(request, config, queue_request_id=None):
         applied_configs.append(config)
         return ({
             "ok": True,
@@ -173,8 +173,8 @@ def test_daemon_run_marks_command_failed_when_engine_raises_and_continues(monkey
     monkeypatch.setattr("nudge.commands.daemon.load_config", lambda: {"llm": {"provider": "qwen"}})
     calls = []
 
-    def _stub(request, config):
-        del config
+    def _stub(request, config, queue_request_id=None):
+        del config, queue_request_id
         calls.append(request["request_id"])
         if request["request_id"] == "req-raises":
             raise RuntimeError("boom from agent engine")
@@ -656,3 +656,155 @@ def test_daemon_health_notify_is_quiet_when_healthy(monkeypatch, tmp_path):
     assert payload["ok"] is True
     assert payload["notification"]["sent"] is False
     assert notifications == []
+
+
+class _ProcessKilled(BaseException):
+    """Stand-in for SIGKILL: not an Exception, so nothing handles it."""
+
+
+class _FakeReminders:
+    def __init__(self):
+        self.created = []
+        self.fail_names = set()
+        self.kill_before = None
+        self.kill_after = None
+
+    def create_reminder(self, **kwargs):
+        from nudge.apple.adapters import WriteResult
+
+        name = kwargs["name"]
+        if name == self.kill_before:
+            raise _ProcessKilled
+        if name in self.fail_names:
+            return WriteResult(ok=False, message="boom")
+        self.created.append(name)
+        if name == self.kill_after:
+            raise _ProcessKilled
+        return WriteResult(ok=True, message="ok", external_id=f"nudge://reminder/{name}")
+
+
+@pytest.fixture
+def batch(monkeypatch, tmp_path):
+    """Queue a three-reminder batch against an in-memory Reminders backend."""
+    from types import SimpleNamespace
+
+    from nudge.state import enqueue_agent_command
+
+    reminders = _FakeReminders()
+    backends = SimpleNamespace(reminders=reminders, calendar=None, notes=None, clock=None)
+    monkeypatch.setattr("nudge.commands.agent.resolve_apple_backends", lambda config: backends)
+    monkeypatch.setattr("nudge.commands.daemon.load_config", lambda: {"llm": {"provider": "qwen"}})
+    enqueue_agent_command(
+        payload={
+            "request_id": "req-batch",
+            "source": "planner-unit",
+            "actions": [
+                {"type": "reminder.create", "name": name, "due_date": f"2026-07-0{day} 09:00"}
+                for day, name in enumerate(("甲", "乙", "丙"), 1)
+            ],
+        },
+        request_id="req-batch",
+    )
+    return reminders
+
+
+def _run_batch_once(tmp_path):
+    return run_daemon_command(["daemon", "run", "--once"], tmp_path)
+
+
+def _interrupt_batch(tmp_path):
+    """Run until the fake kill, then age the row so recovery treats it as stale."""
+    from nudge.state import _get_conn
+
+    with pytest.raises(_ProcessKilled):
+        _run_batch_once(tmp_path)
+    conn = _get_conn()
+    conn.execute("UPDATE command_queue SET started_at = '2026-01-01 00:00:00' WHERE status = 'running'")
+    conn.commit()
+    conn.close()
+
+
+def _batch_row():
+    from nudge.state import list_queued_commands
+
+    return list_queued_commands(status=None)[0]
+
+
+def _last_batch_output():
+    from nudge.state import _get_conn
+
+    conn = _get_conn()
+    row = conn.execute("SELECT output_json FROM daemon_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    conn.close()
+    return json.loads(row["output_json"])
+
+
+def test_daemon_resumed_batch_does_not_recreate_finished_reminders(batch, monkeypatch, tmp_path):
+    import nudge.commands.agent as agent
+    from nudge.state import get_actions
+
+    real_begin = agent.begin_command_action
+
+    def _kill_before_third(request_id, index):
+        if index == 3:
+            raise _ProcessKilled
+        return real_begin(request_id, index)
+
+    monkeypatch.setattr(agent, "begin_command_action", _kill_before_third)
+    _interrupt_batch(tmp_path)
+    assert batch.created == ["甲", "乙"]
+    monkeypatch.setattr(agent, "begin_command_action", real_begin)
+
+    result = _run_batch_once(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert batch.created == ["甲", "乙", "丙"]
+    assert _batch_row()["status"] == "succeeded"
+    assert sorted(action["summary"] for action in get_actions()) == sorted(["甲", "乙", "丙"])
+    output = _last_batch_output()
+    assert output["succeeded"] == 3
+    assert output["actions"][0]["external_id"] == "nudge://reminder/甲"
+
+
+@pytest.mark.parametrize("kill_point", ["kill_before", "kill_after"])
+def test_daemon_resumed_batch_reports_unknown_outcome_instead_of_recreating(batch, tmp_path, kill_point):
+    setattr(batch, kill_point, "乙")
+    _interrupt_batch(tmp_path)
+    created_before_resume = list(batch.created)
+    setattr(batch, kill_point, None)
+
+    _run_batch_once(tmp_path)
+
+    assert batch.created == created_before_resume + ["丙"]
+    assert _batch_row()["status"] == "failed"
+    output = _last_batch_output()
+    assert [item["status"] for item in output["actions"]] == ["succeeded", "unknown", "succeeded"]
+    assert [item["error_code"] for item in output["failures"]] == ["ACTION_OUTCOME_UNKNOWN"]
+
+
+def test_daemon_retry_after_unknown_outcome_only_runs_that_action(batch, tmp_path):
+    batch.kill_before = "乙"
+    _interrupt_batch(tmp_path)
+    batch.kill_before = None
+    _run_batch_once(tmp_path)
+
+    retried = run_daemon_command(["daemon", "retry", "--request-id", "req-batch", "--json"], tmp_path)
+    assert retried.exit_code == 0, retried.output
+    _run_batch_once(tmp_path)
+
+    assert batch.created == ["甲", "丙", "乙"]
+    assert _batch_row()["status"] == "succeeded"
+
+
+def test_daemon_retry_only_runs_failed_actions(batch, tmp_path):
+    batch.fail_names = {"乙"}
+    _run_batch_once(tmp_path)
+    assert batch.created == ["甲", "丙"]
+    assert _batch_row()["status"] == "failed"
+    batch.fail_names = set()
+
+    run_daemon_command(["daemon", "retry", "--request-id", "req-batch", "--json"], tmp_path)
+    _run_batch_once(tmp_path)
+
+    assert batch.created == ["甲", "丙", "乙"]
+    assert _batch_row()["status"] == "succeeded"

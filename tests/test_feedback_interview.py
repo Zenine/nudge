@@ -256,3 +256,17 @@ def test_sleep_derived_effects_are_planned_before_write_and_exclude_explicit_upd
     assert effects[0]["status"] == "skipped_after_sleep"
     assert effects[0]["feedback"]["channel"] == "sleep.auto_skip"
     assert effects[0]["feedback"]["completed_sleep_action_id"] == "bedtime"
+
+
+def test_sleep_derived_effects_stay_within_the_same_night_and_list():
+    bedtime = {**_action("bedtime", "2026-07-19 22:30", summary="关机睡觉"), "reminder_list": "爸爸"}
+    later = {**_action("later", "2026-07-19 23:00", summary="不要熬夜"), "reminder_list": "爸爸"}
+    other = {**_action("other", "2026-07-19 23:00", summary="上床"), "reminder_list": "孩子"}
+    tonight = {**_action("tonight", "2026-07-20 22:30", summary="关机睡觉"), "reminder_list": "爸爸"}
+
+    effects = plan_sleep_derived_effects(
+        [bedtime, later, other, tonight],
+        [{"id": "bedtime", "resolution": "done", "completed_at": "2026-07-20 21:00"}],
+    )
+
+    assert [effect["id"] for effect in effects] == ["later"]

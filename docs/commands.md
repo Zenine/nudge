@@ -226,8 +226,8 @@ nudge log done --match "提交周报"
 - `--metric key=value` 可重复传入，用于记录数值指标。
 - `--dry-run` 只预览解析和匹配，不更新 SQLite。
 - 备注会用 `nudge.feedback.v1` 写入 action feedback，并标记 `source_type=subjective`；`--reason` 支持 `too_hard` / `no_time` / `conflict` / `low_energy` / `forgot` / `unclear` / `not_important` / `waiting_on_other`，`--next-action` 支持 `keep` / `reduce` / `split` / `reschedule` / `cancel`。
-- `partial` 在 `review weekly` 中按 0.5 个完成计入完成率；`skipped` / `deferred` / `blocked` 计 0，但会进入未完成原因汇总。完成“关机流程 / 睡觉 / 上床 / 入睡”等睡眠终止型 reminder 后，同日晚于它的睡眠 reminder 会自动变成 `skipped_after_sleep`，不计失败、不要求补反馈。
-- `done` 命中 reminder action 时，会读取默认 Reminders list，优先按 action 的 `external_id` 匹配 Apple Reminder 的 URL / 备注 `Nudge-ID` 后标记完成；旧数据没有 `external_id` 或 ID 匹配失败时，才回退到标题 + `scheduled_at` 精确匹配。JSON 输出会包含 `apple_reminder` 字段。该同步是 best-effort，失败时本地状态仍会写入，但输出会显示同步失败信息。为避免误清重复课程 / 每日任务，精确匹配不到唯一提醒时不会按标题批量完成。
+- `partial` 在 `review weekly` 中按 0.5 个完成计入完成率；`skipped` / `deferred` / `blocked` 计 0，但会进入未完成原因汇总。完成“关机流程 / 睡觉 / 上床 / 入睡”等睡眠终止型 reminder 后，同一晚、同一列表中晚于它的睡眠 reminder 会自动变成 `skipped_after_sleep`，不计失败、不要求补反馈。
+- `done` 命中 reminder action 时，会在该 action 记录的 Reminders list 中查找（没有记录时用默认列表），优先按 action 的 `external_id` 匹配 Apple Reminder 的 URL / 备注 `Nudge-ID` 后标记完成；旧数据没有 `external_id` 或 ID 匹配失败时，才回退到标题 + `scheduled_at` 精确匹配。JSON 输出会包含 `apple_reminder` 字段。该同步是 best-effort，失败时本地状态仍会写入，但输出会显示同步失败信息。为避免误清重复课程 / 每日任务，精确匹配不到唯一提醒时不会按标题批量完成。
 - `parse` 会调用 LLM，把自然语言反馈解析成状态、备注、reason、next_action 和 metrics；代码层仍会校验取值。解析结果为 `done` 且命中 reminder action 时同样会尝试同步 Apple Reminders。
 - `parse --dry-run --json` 只展示将更新的 action 和解析结果，不写 SQLite；脚本可读取 `ok`、`dry_run`、`parsed`、`action`、`feedback`。
 
@@ -524,7 +524,7 @@ nudge review weekly --adapt --apply
 
 每次 `--adapt` 运行还会在本地 `evaluations` 写入一条 `weekly_adapt` 记录（`metrics` 含 `mode`=`conservative`/`normal`、`subjective_missing`、`objective_missing` 等机器可读字段，`insights` 存降级原因，`adaptations` 存本次建议快照），便于 dogfood 追踪降级发生的时机与原因；该写入在 `--apply` 确认之前完成，无论是否 apply 都会记录。
 
-完成率口径：`done` 计 1 个完成，`partial` 计 0.5 个完成，`skipped`、`deferred`、`blocked` 和仍待反馈的 action 计 0。睡眠终止型 reminder 完成后，同日晚于它的睡眠 reminder 会自动标记为 `skipped_after_sleep`；这类状态表示“已睡后作废”，不进入待反馈、不进入未完成原因，也不计入完成率失败分母。周报会列出待反馈 action，并汇总 `skipped` / `partial` / `deferred` / `blocked` 的 reason、next_action 和备注。
+完成率口径：`done` 计 1 个完成，`partial` 计 0.5 个完成，`skipped`、`deferred`、`blocked` 和仍待反馈的 action 计 0。睡眠终止型 reminder 完成后，同一晚、同一列表中晚于它的睡眠 reminder 会自动标记为 `skipped_after_sleep`；这类状态表示“已睡后作废”，不进入待反馈、不进入未完成原因，也不计入完成率失败分母。周报会列出待反馈 action，并汇总 `skipped` / `partial` / `deferred` / `blocked` 的 reason、next_action 和备注。
 
 适配写入边界：
 
@@ -571,7 +571,7 @@ nudge habits log reading
 
 ### nudge schedule
 
-用途：读取日历并查找本周空闲时段；可显式选择候选 slot 后创建 Calendar 事件。
+用途：读取日历并查找本周空闲时段；可显式选择候选 slot 后创建 Calendar 事件。跨天、跨午夜和全天日程会占用它覆盖的每一天；当天已经过去的时间不再列出。
 
 ```bash
 nudge schedule "找2小时深度工作时间"
@@ -614,7 +614,7 @@ nudge reminders backfill-lists --apply
 
 默认只是 dry-run，不写 SQLite；确认 `candidates` 正确后加 `--apply`，命令会把这些 action 标记为 `done`，并用 `nudge.feedback.v1` 在 feedback 中记录 `source_type=objective`、`channel=reminders.sync_completed`、日期和 Reminder list。
 
-睡眠终止级联：若匹配到 Apple `completionDate` 的“关机流程 / 睡觉 / 上床 / 入睡”等睡眠终止型 reminder，`completionDate` 会同时作为 `event_type=sleep_start` 的 `event_at` 写入 SQLite；后续同日晚于这个真实上床时间的睡眠 reminder 会自动标记为 `skipped_after_sleep`。这是本命令唯一的 Apple Reminders 写回例外：`--apply` 时会 best-effort 把同日晚于它的 Apple 睡眠提醒也标记完成，以免后续提醒继续响。写回时会把同一 list 的后续睡眠提醒合并为一次 EventKit batch mutation；每条仍按标题候选 + 原 `scheduled_at` due date 精确匹配，只有唯一命中才会修改，不会按标题批量完成同名提醒。Calendar 移动、删除或过期仍只作为待确认信号。
+睡眠终止级联：若匹配到 Apple `completionDate` 的“关机流程 / 睡觉 / 上床 / 入睡”等睡眠终止型 reminder，`completionDate` 会同时作为 `event_type=sleep_start` 的 `event_at` 写入 SQLite；同一晚、同一列表中晚于这个真实上床时间的睡眠 reminder 会自动标记为 `skipped_after_sleep`；完成时间比计划晚 6 小时以上视为补记，按计划时间判断是哪一晚；没有列表记录的旧数据不按列表区分。这是本命令唯一的 Apple Reminders 写回例外：`--apply` 时会 best-effort 把上述范围内的 Apple 睡眠提醒也标记完成，以免后续提醒继续响。写回时会把同一 list 的后续睡眠提醒合并为一次 EventKit batch mutation；每条仍按标题候选 + 原 `scheduled_at` due date 精确匹配，只有唯一命中才会修改，不会按标题批量完成同名提醒。Calendar 移动、删除或过期仍只作为待确认信号。
 
 如果 completed-reminders 查询失败，`--json` 输出会在 `warnings` 中提示；相关 action 会进入 `human_needed`，不会再用“已从未完成列表消失”直接自动判定完成。JSON 顶层的 `auto_apply_policy` 固定说明当前策略为 `requires_apple_completion_date`。
 
@@ -874,7 +874,7 @@ nudge daemon retry --request-id <request_id> --json
 
 - `nudge daemon run` 启动时默认按 `NUDGE_DAEMON_STALE_MINUTES=30` 和 `NUDGE_DAEMON_MAX_ATTEMPTS=3` 先执行一次 stale-running 回收，避免 Mac 睡眠/唤醒或 launchd 重启后遗留 `running` 命令。
 - `nudge daemon recover` 可手动执行同一套回收逻辑；未达到最大尝试次数的 stale `running` 命令会回到 `queued`，达到上限会进入 `dead_letter`。
-- `nudge daemon retry --request-id ...` 只处理 `failed` / `dead_letter`，会把该命令重置为 `queued`，清空本次错误和 attempts，适合人工确认不会重复写入后重放。
+- `nudge daemon retry --request-id ...` 只处理 `failed` / `dead_letter`，会把该命令重置为 `queued`，清空本次错误和 attempts，适合人工确认不会重复写入后重放。`agent.apply` 命令按序号记录每条 action 的结果：重跑时跳过已成功的，只做其余部分；执行到一半被中断的那条报 `ACTION_OUTCOME_UNKNOWN`，不会自动重建，检查 Apple 端后再决定是否 retry。
 - `daemon enqueue` 默认用 `NUDGE_DAEMON_MAX_QUEUE_DEPTH=1000` 限制 `queued + running` 活跃深度，队列已满时拒绝新增命令，避免异常循环无限堆积。
 - `nudge daemon health` 合并 `launchd` 是否安装/加载、队列深度、stale `running` 和 `dead_letter`，输出可读文本或稳定 JSON；发现 `dead_letter` 时 `status=fail`、`ok=false`，但命令本身只报告状态，不直接修改队列。`--notify` 会在存在异常时发送一条 macOS 本机通知，健康状态下静默不打扰。
 - `daemon health --json` 会包含 `alert_policy`，把 `LAUNCHD_NOT_LOADED`、`STALE_RUNNING_COMMANDS`、`DEAD_LETTER_COMMANDS` 等告警映射到 `briefing+notification`、`recover`、`manual_replay` 等处理策略；`DEAD_LETTER_COMMANDS` 的升级策略是 `manual_review_required`，必须先按 [Daemon Runbook](daemon-runbook.md) 检查幂等再 retry。
@@ -1102,7 +1102,7 @@ console.log(JSON.parse(result.stdout).actions);
 - 部分 action 写入失败：返回非 0，输出 `部分 action 写入失败`，只记录成功项。
 - 全部 action 写入失败：返回非 0，不写入本地成功记录。
 
-如果看到 `部分 action 写入失败`，不要直接整条重试；已成功的 Calendar / Reminders 项可能已经存在，整条重试会造成重复创建。应根据输出里的失败项，只重试失败的那部分。
+如果看到 `部分 action 写入失败`，不要直接整条重试；已成功的 Calendar / Reminders 项可能已经存在，整条重试会造成重复创建。应根据输出里的失败项，只重试失败的那部分。经 `daemon enqueue` 提交的命令例外：`daemon retry` 会跳过已成功的项。
 
 常见可操作错误：
 

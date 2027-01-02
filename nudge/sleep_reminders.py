@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 SLEEP_AFTER_SKIP_STATUS = "skipped_after_sleep"
 SLEEP_AUTO_SKIP_LOOKAHEAD_HOURS = 8
+SLEEP_LATE_ENTRY_HOURS = 6
 PENDING_ACTION_STATUSES = {"created", "pending"}
 
 _NON_TERMINAL_SLEEP_PHRASES = (
@@ -85,9 +86,12 @@ def is_sleep_reminder_action(action: dict) -> bool:
 
 
 def later_sleep_reminders_after(completed_action: dict, actions: list[dict]) -> list[dict]:
-    """Return pending sleep reminders shortly after the completed action."""
-    completed_at = _parse_action_time(completed_action)
-    if completed_at is None or not is_sleep_terminal_action(completed_action):
+    """Return pending sleep reminders later in the same night and list.
+
+    Reminders with no recorded list (older rows) still match any list.
+    """
+    slept_at = _sleep_time(completed_action)
+    if slept_at is None or not is_sleep_terminal_action(completed_action):
         return []
 
     later: list[dict] = []
@@ -98,10 +102,12 @@ def later_sleep_reminders_after(completed_action: dict, actions: list[dict]) -> 
             continue
         if not is_sleep_reminder_action(action):
             continue
+        if not _may_share_list(completed_action, action):
+            continue
         scheduled_at = _parse_action_time(action)
         if scheduled_at is None:
             continue
-        delta = scheduled_at - completed_at
+        delta = scheduled_at - slept_at
         if timedelta(0) < delta <= timedelta(hours=SLEEP_AUTO_SKIP_LOOKAHEAD_HOURS):
             later.append(action)
     return sorted(later, key=lambda action: str(action.get("scheduled_at") or ""))
@@ -120,8 +126,31 @@ def _contains_any(text: str, phrases: tuple[str, ...]) -> bool:
     return any(phrase in text for phrase in phrases)
 
 
+def _sleep_time(action: dict) -> datetime | None:
+    """Return when the night began.
+
+    Completion recorded long after the planned bedtime is a catch-up entry, so
+    the planned time identifies the night instead of the time it was typed in.
+    """
+    actual = _parse_action_time(action)
+    planned = _parse_time(action.get("scheduled_at"))
+    if actual and planned and actual - planned > timedelta(hours=SLEEP_LATE_ENTRY_HOURS):
+        return planned
+    return actual
+
+
+def _may_share_list(first: dict, second: dict) -> bool:
+    first_list = str(first.get("reminder_list") or "").strip()
+    second_list = str(second.get("reminder_list") or "").strip()
+    return not first_list or not second_list or first_list == second_list
+
+
 def _parse_action_time(action: dict) -> datetime | None:
-    value = str(action.get("completed_at") or action.get("scheduled_at") or "").strip()
+    return _parse_time(action.get("completed_at") or action.get("scheduled_at"))
+
+
+def _parse_time(raw: object) -> datetime | None:
+    value = str(raw or "").strip()
     if not value:
         return None
     try:

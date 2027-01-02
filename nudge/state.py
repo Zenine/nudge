@@ -362,6 +362,16 @@ def _init_tables(conn: sqlite3.Connection):
         CREATE INDEX IF NOT EXISTS idx_command_queue_status_created
             ON command_queue (status, queue_created_at);
 
+        CREATE TABLE IF NOT EXISTS command_actions (
+            request_id      TEXT NOT NULL,
+            action_index    INTEGER NOT NULL,
+            status          TEXT NOT NULL,
+            action_id       TEXT,
+            external_id     TEXT,
+            updated_at      TEXT DEFAULT (datetime('now', 'localtime')),
+            PRIMARY KEY (request_id, action_index)
+        );
+
         CREATE TABLE IF NOT EXISTS daemon_runs (
             run_id         TEXT PRIMARY KEY,
             request_id     TEXT NOT NULL,
@@ -581,23 +591,46 @@ def log_action(
     reminder_list: str | None = None,
 ) -> str:
     """Log an action. Returns the action id."""
-    action_id = uuid4().hex[:12]
     with _db() as conn:
-        conn.execute(
-            "INSERT INTO actions "
-            "(id, plan_id, type, summary, scheduled_at, external_id, status, reminder_list) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                action_id,
-                plan_id,
-                action_type,
-                summary,
-                scheduled_at,
-                external_id,
-                status,
-                reminder_list,
-            ),
+        return _insert_action(
+            conn,
+            action_type=action_type,
+            summary=summary,
+            scheduled_at=scheduled_at,
+            external_id=external_id,
+            plan_id=plan_id,
+            status=status,
+            reminder_list=reminder_list,
         )
+
+
+def _insert_action(
+    conn: sqlite3.Connection,
+    *,
+    action_type: str,
+    summary: str,
+    scheduled_at: str | None,
+    external_id: str | None,
+    reminder_list: str | None,
+    plan_id: str | None = None,
+    status: str = "created",
+) -> str:
+    action_id = uuid4().hex[:12]
+    conn.execute(
+        "INSERT INTO actions "
+        "(id, plan_id, type, summary, scheduled_at, external_id, status, reminder_list) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            action_id,
+            plan_id,
+            action_type,
+            summary,
+            scheduled_at,
+            external_id,
+            status,
+            reminder_list,
+        ),
+    )
     return action_id
 
 
@@ -680,7 +713,7 @@ def skip_later_sleep_reminders_after_completion(
     *,
     prefer_completed_at: bool = True,
 ) -> list[dict]:
-    """Auto-skip later same-day sleep reminders after bedtime is completed."""
+    """Auto-skip later sleep reminders of the same night and list."""
     with _db() as conn:
         row = conn.execute("SELECT * FROM actions WHERE id = ?", (action_id,)).fetchone()
         if not row:
@@ -1664,7 +1697,11 @@ def list_stale_running_commands(
 
 
 def retry_queued_command(request_id: str) -> dict | None:
-    """Move one failed/dead-letter command back to queued for explicit replay."""
+    """Move one failed/dead-letter command back to queued for explicit replay.
+
+    Actions already recorded as succeeded stay recorded, so the replay only
+    runs the ones that failed or whose outcome was unknown.
+    """
     request_id = request_id.strip()
     if not request_id:
         return None
@@ -1688,7 +1725,93 @@ def retry_queued_command(request_id: str) -> dict | None:
         )
         if cursor.rowcount == 0:
             return None
+        conn.execute(
+            "DELETE FROM command_actions WHERE request_id = ? AND status != 'succeeded'",
+            (request_id,),
+        )
         return _get_queue_row(conn, request_id)
+
+
+def begin_command_action(request_id: str, action_index: int) -> dict | None:
+    """Claim one action of a queued command before its external write.
+
+    Returns None when the caller may run it. Otherwise returns the existing
+    row: ``succeeded`` is already done, ``started`` was interrupted midway (or
+    is still running elsewhere) so its outcome is unknown.
+    """
+    with _db() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO command_actions (request_id, action_index, status)
+            VALUES (?, ?, 'started')
+            ON CONFLICT (request_id, action_index) DO UPDATE
+            SET status = 'started', updated_at = datetime('now', 'localtime')
+            WHERE command_actions.status = 'failed'
+            """,
+            (request_id, action_index),
+        )
+        if cursor.rowcount:
+            return None
+        row = conn.execute(
+            "SELECT * FROM command_actions WHERE request_id = ? AND action_index = ?",
+            (request_id, action_index),
+        ).fetchone()
+        return dict(row)
+
+
+def finish_command_action(
+    request_id: str,
+    action_index: int,
+    *,
+    action_type: str,
+    summary: str,
+    scheduled_at: str | None = None,
+    external_id: str | None = None,
+    reminder_list: str | None = None,
+) -> str:
+    """Log the action and mark it succeeded in one transaction."""
+    with _db() as conn:
+        action_id = _insert_action(
+            conn,
+            action_type=action_type,
+            summary=summary,
+            scheduled_at=scheduled_at,
+            external_id=external_id,
+            reminder_list=reminder_list,
+        )
+        conn.execute(
+            """
+            UPDATE command_actions
+            SET status = 'succeeded', action_id = ?, external_id = ?,
+                updated_at = datetime('now', 'localtime')
+            WHERE request_id = ? AND action_index = ?
+            """,
+            (action_id, external_id, request_id, action_index),
+        )
+    return action_id
+
+
+def fail_command_action(request_id: str, action_index: int) -> None:
+    """Mark one action as reported failed, which makes it safe to run again."""
+    with _db() as conn:
+        conn.execute(
+            """
+            UPDATE command_actions
+            SET status = 'failed', updated_at = datetime('now', 'localtime')
+            WHERE request_id = ? AND action_index = ?
+            """,
+            (request_id, action_index),
+        )
+
+
+def get_command_action_progress(request_id: str) -> dict[int, dict]:
+    """Return per-action progress of one queued command, keyed by 1-based index."""
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM command_actions WHERE request_id = ? ORDER BY action_index",
+            (request_id,),
+        ).fetchall()
+    return {row["action_index"]: dict(row) for row in rows}
 
 
 def mark_queued_command_complete(

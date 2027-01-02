@@ -1125,3 +1125,34 @@ def test_agent_status_invalid_payload_cases(request_payload, expected_code, tmp_
     assert result.exit_code == 1
     payload = json.loads(result.output)
     assert payload["errors"][0]["code"] == expected_code
+
+
+def test_agent_apply_direct_call_does_not_replay_by_request_id(monkeypatch):
+    """Only queued commands resume; repeating a direct call still writes again."""
+    from types import SimpleNamespace
+
+    from nudge.apple.adapters import WriteResult
+    from nudge.state import get_command_action_progress
+
+    created = []
+
+    class FakeReminders:
+        def create_reminder(self, **kwargs):
+            created.append(kwargs["name"])
+            return WriteResult(ok=True, message="ok", external_id="nudge://reminder/x")
+
+    monkeypatch.setattr(
+        "nudge.commands.agent.resolve_apple_backends",
+        lambda config: SimpleNamespace(reminders=FakeReminders()),
+    )
+    request = {
+        "request_id": "direct-1",
+        "actions": [{"type": "reminder.create", "name": "喝水", "due_date": "2026-07-01 09:00"}],
+    }
+
+    for _ in range(2):
+        payload, exit_code = apply_agent_request(request=request, config=BASE_CONFIG)
+        assert (payload["succeeded"], exit_code) == (1, 0)
+
+    assert created == ["喝水", "喝水"]
+    assert get_command_action_progress("direct-1") == {}

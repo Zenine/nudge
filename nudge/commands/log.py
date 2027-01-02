@@ -344,7 +344,7 @@ def _sync_apple_reminder_completion(action: dict, status: str, dry_run: bool) ->
         return {"attempted": False, "ok": False, "message": "missing reminder title"}
 
     try:
-        reminder_list = _default_reminder_list()
+        reminder_list = str(action.get("reminder_list") or "").strip() or _default_reminder_list()
     except Exception as exc:
         return {
             "attempted": True,

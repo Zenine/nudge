@@ -1018,3 +1018,87 @@ def test_sleep_auto_skip_updates_later_reminders_with_one_state_connection(monke
     assert rows["later-sleep-2"]["status"] == SLEEP_AFTER_SKIP_STATUS
     assert rows["non-sleep"]["status"] == "created"
     assert rows["already-done"]["status"] == "done"
+
+
+def test_sleep_completion_logged_next_evening_keeps_tonight_reminders():
+    """A late catch-up entry closes last night, not the night it was typed in."""
+    from nudge.state import complete_action, get_actions, log_action
+
+    last_night_id = log_action("reminder", "22:30 睡觉", "2026-04-27 22:30")
+    last_night_later_id = log_action("reminder", "23:00 不要熬夜", "2026-04-27 23:00")
+    tonight_id = log_action("reminder", "22:30 睡觉", "2026-04-28 22:30")
+    tonight_later_id = log_action("reminder", "23:00 不要熬夜", "2026-04-28 23:00")
+
+    skipped = complete_action(last_night_id, completed_at="2026-04-28 21:00")
+
+    assert [action["id"] for action in skipped] == [last_night_later_id]
+    by_id = {action["id"]: action for action in get_actions()}
+    assert by_id[tonight_id]["status"] == "created"
+    assert by_id[tonight_later_id]["status"] == "created"
+
+
+def test_sleep_completion_only_skips_reminders_in_the_same_list():
+    from nudge.state import complete_action, get_actions, log_action
+
+    mine_id = log_action("reminder", "22:30 睡觉", "2026-04-27 22:30", reminder_list="爸爸")
+    mine_later_id = log_action("reminder", "23:00 不要熬夜", "2026-04-27 23:00", reminder_list="爸爸")
+    other_later_id = log_action("reminder", "23:00 上床", "2026-04-27 23:00", reminder_list="孩子")
+    legacy_later_id = log_action("reminder", "23:30 该睡了", "2026-04-27 23:30")
+
+    skipped = complete_action(mine_id, completed_at="2026-04-27 22:35")
+
+    assert {action["id"] for action in skipped} == {mine_later_id, legacy_later_id}
+    by_id = {action["id"]: action for action in get_actions()}
+    assert by_id[other_later_id]["status"] == "created"
+
+
+def test_sleep_completion_without_list_still_skips_listed_reminders():
+    from nudge.state import complete_action, log_action
+
+    legacy_id = log_action("reminder", "22:30 睡觉", "2026-04-27 22:30")
+    later_id = log_action("reminder", "23:00 不要熬夜", "2026-04-27 23:00", reminder_list="日常")
+
+    skipped = complete_action(legacy_id, completed_at="2026-04-27 22:35")
+
+    assert [action["id"] for action in skipped] == [later_id]
+
+
+def test_command_action_progress_survives_until_retry_clears_unfinished():
+    from nudge.state import (
+        begin_command_action,
+        enqueue_agent_command,
+        fail_command_action,
+        finish_command_action,
+        get_actions,
+        get_command_action_progress,
+        mark_queued_command_complete,
+        retry_queued_command,
+    )
+
+    enqueue_agent_command(payload={}, request_id="r-progress")
+    for index in (1, 2, 3):
+        begin_command_action("r-progress", index)
+    action_id = finish_command_action(
+        "r-progress",
+        1,
+        action_type="reminder",
+        summary="喝水",
+        scheduled_at="2026-07-01 09:00",
+        external_id="nudge://reminder/1",
+        reminder_list="日常",
+    )
+    fail_command_action("r-progress", 2)
+
+    progress = get_command_action_progress("r-progress")
+    assert {index: row["status"] for index, row in progress.items()} == {
+        1: "succeeded",
+        2: "failed",
+        3: "started",
+    }
+    assert progress[1]["action_id"] == action_id
+    assert progress[1]["external_id"] == "nudge://reminder/1"
+    assert [action["id"] for action in get_actions()] == [action_id]
+
+    mark_queued_command_complete("r-progress", status="failed", exit_code=1)
+    assert retry_queued_command("r-progress") is not None
+    assert list(get_command_action_progress("r-progress")) == [1]

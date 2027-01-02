@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import click
 
@@ -14,11 +14,13 @@ from nudge.config import get_configured_calendar_names, get_defaults, get_user_p
 from nudge.errors import classify_apple_error
 from nudge.runtime_log import render_error_report
 from nudge.json_contract import versioned_payload
-from nudge.state import log_action
+from nudge.state import configure_state, log_action
 
 
 DAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 DEFAULT_MIN_DURATION = 30
+MINUTES_PER_DAY = 24 * 60
+TODAY_START_STEP_MINUTES = 5
 
 
 @click.command("schedule")
@@ -37,6 +39,8 @@ def schedule_command(request, config_path, duration, json_output, dry_run, book,
     Example: nudge schedule "找2小时深度工作时间"
     """
     config = load_config(config_path)
+    if config_path:
+        configure_state(config)
     profile = get_user_profile(config)
     schedule_prefs = profile.get("schedule", {}) if isinstance(profile.get("schedule", {}), dict) else {}
     work_start_str, work_end_str = _work_hours(schedule_prefs)
@@ -69,6 +73,7 @@ def schedule_command(request, config_path, duration, json_output, dry_run, book,
         work_start=work_start_str,
         work_end=work_end_str,
         min_duration=min_duration,
+        now=datetime.now(),
     )
 
     booking = None
@@ -141,8 +146,12 @@ def find_free_slots(
     work_start: str,
     work_end: str,
     min_duration: int = DEFAULT_MIN_DURATION,
+    now: datetime | None = None,
 ) -> list[dict]:
-    """Return free slots within work hours for the week."""
+    """Return free slots within work hours for the week.
+
+    When ``now`` is given, time already elapsed on that day is not offered.
+    """
     work_start_min = _time_to_minutes(work_start)
     work_end_min = _time_to_minutes(work_end)
     free_slots = []
@@ -160,6 +169,8 @@ def find_free_slots(
         busy.sort()
 
         current = work_start_min
+        if now is not None and d == now.date():
+            current = max(current, _next_start_minute(now))
         for b_start, b_end in busy:
             b_start = max(b_start, work_start_min)
             b_end = min(b_end, work_end_min)
@@ -320,14 +331,28 @@ def _work_hours(schedule_prefs: dict) -> tuple[str, str]:
 
 
 def _event_busy_minutes(event: dict, d: date) -> tuple[int, int] | None:
+    """Return the part of the event that falls on day ``d``, in minutes."""
     try:
         start = _parse_event_datetime(str(event["start"]))
         end = _parse_event_datetime(str(event["end"]))
     except (KeyError, ValueError):
         return None
-    if start.date() != d:
+    day_start = datetime.combine(d, time.min)
+    start_min = max(0, _minutes_between(day_start, start))
+    end_min = min(MINUTES_PER_DAY, _minutes_between(day_start, end))
+    if end_min <= start_min:
         return None
-    return start.hour * 60 + start.minute, end.hour * 60 + end.minute
+    return start_min, end_min
+
+
+def _minutes_between(origin: datetime, moment: datetime) -> int:
+    return int((moment - origin).total_seconds() // 60)
+
+
+def _next_start_minute(now: datetime) -> int:
+    """Round the current time up to the next five-minute mark."""
+    minute = now.hour * 60 + now.minute
+    return -(-minute // TODAY_START_STEP_MINUTES) * TODAY_START_STEP_MINUTES
 
 
 def _parse_event_datetime(value: str) -> datetime:

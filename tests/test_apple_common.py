@@ -901,6 +901,7 @@ class TestAppleListDiagnostics:
             assert timeout == 6
             for name in ("Family", "个人"):
                 if f'tell calendar "{name}"' in script:
+                    assert "start date <= endRef and (start date >= startRef or end date > startRef)" in script
                     seen.append(name)
                     return True, f"{name} event\t2026-04-25 09:00\t2026-04-25 10:00\t{name}\n"
             raise AssertionError(f"unexpected script: {script}")

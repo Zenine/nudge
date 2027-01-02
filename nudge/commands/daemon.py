@@ -152,6 +152,7 @@ def _run_payload(
     request_type: str,
     payload: dict[str, Any],
     *,
+    request_id: str,
     config: dict | None = None,
 ) -> tuple[dict, int, str]:
     """Run one structured request and return stable response + exit_code + optional engine error."""
@@ -159,6 +160,7 @@ def _run_payload(
         response, exit_code = apply_agent_request(
             request=payload,
             config=config if config is not None else load_config(),
+            queue_request_id=request_id,
         )
         return response, exit_code, ""
 
@@ -1014,6 +1016,7 @@ def run_command(config_path, run_once, sleep_ms, max_empty_cycles, recover_stale
                 processed_payload, exit_code, error_text = _run_payload(
                     request_type=request_type,
                     payload=payload,
+                    request_id=request_id,
                     config=daemon_config,
                 )
             except Exception as exc:  # noqa: BLE001 - daemon isolates individual command failures.

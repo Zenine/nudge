@@ -1,6 +1,6 @@
 # Nudge TODO
 
-> 最后更新：2026-09-22。本文件只登记未落地的增量待办；已交付事实记在 `CHANGELOG.md`，2026-06-20 / 07-04 / 07-05 三批历史审查脉络已迁至 `docs/archive/reviews-2026-06-20-to-2026-07-05.md`。
+> 最后更新：2027-01-02。本文件只登记未落地的增量待办；已交付事实记在 `CHANGELOG.md`，2026-06-20 / 07-04 / 07-05 三批历史审查脉络已迁至 `docs/archive/reviews-2026-06-20-to-2026-07-05.md`。
 >
 > [9月复核依据与排除项](docs/archive/reviews/2026-12-20-九月复核依据.md)
 
@@ -10,7 +10,7 @@
 
 ## P1 重要
 
-- [ ] **`log done` 的 Apple 镜像完成应使用 action 所属列表**：`nudge/commands/log.py` 的 `_sync_apple_reminder_completion()` 当前取全局默认列表，未优先使用 action 的 `reminder_list`；非默认列表的已知外部 ID 会因此查错列表。下一步在 `tests/test_commands_log.py` 补跨列表回归测试，再修正列表选择，使用隔离状态目录验证；验证前不要用该命令代替明确指定列表的 Apple 完成操作。
+- [ ] **在 Mac 上核对 Calendar 备用查询**：`nudge/apple/calendar.py` 的 AppleScript 查询改为按时间重叠取日程，目前只核对过脚本文本。下一步：在 Mac 上让 EventKit 不可读，查询一个跨天日程的第二天。验证：结果包含该日程，且不含前一天已结束的日程。
 
 - [ ] **Apple 适配层与若干模块无直接测试**：`tests/` 对 `apple/calendar.py`、`clock.py`、`mail.py`、`notifications.py` 零引用（`notes`/`reminders`/`common` 各 1、`adapters` 4）；`llm.py`、`family_routing.py`、`adapt.py`、`runtime_log.py`、`daemon_control_app.py`、`patch.py`、`skills/engine.py`、`skills/schema.py` 同样无直接测试。Apple 写入是本项目唯一不可逆的副作用面，恰好是覆盖最薄的一层，AppleScript 拼接的注入防线只有 `common.escape` 有测试。
   - 建议动作：先给 `notifications.py`、`family_routing.py`、`adapt.py` 补纯逻辑离线单测；再给 `calendar.py`、`notes.py`、`clock.py` 的脚本生成路径补「生成的 AppleScript 文本」快照测试。把 `coverage` 加入 `requirements-dev.txt` 以便量化（当前无法量化，缺口是按静态 import 统计，可能低估 CliRunner 间接覆盖）。

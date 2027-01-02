@@ -217,3 +217,115 @@ def test_schedule_renders_actionable_calendar_error(monkeypatch):
     assert result.exit_code == 1
     assert "APPLE_TIMEOUT" in result.output
     assert "nudge doctor" in result.output
+
+
+def _week_slots(events, **kwargs):
+    from nudge.commands.schedule import find_free_slots
+
+    params = {
+        "week_start": date(2026, 7, 6),
+        "today": date(2026, 7, 6),
+        "work_start": "09:00",
+        "work_end": "18:00",
+        "min_duration": 30,
+    }
+    params.update(kwargs)
+    slots = find_free_slots(events, **params)
+    return {
+        day: [(slot["start"], slot["end"]) for slot in slots if slot["date"] == day]
+        for day in ("2026-07-06", "2026-07-07", "2026-07-08", "2026-07-09")
+    }
+
+
+def test_find_free_slots_blocks_every_day_of_multi_day_event():
+    by_day = _week_slots([
+        {"summary": "出差", "start": "2026-07-06 10:00", "end": "2026-07-08 12:00"},
+    ])
+
+    assert by_day["2026-07-06"] == [("09:00", "10:00")]
+    assert by_day["2026-07-07"] == []
+    assert by_day["2026-07-08"] == [("12:00", "18:00")]
+    assert by_day["2026-07-09"] == [("09:00", "18:00")]
+
+
+def test_find_free_slots_blocks_event_crossing_midnight():
+    by_day = _week_slots([
+        {"summary": "夜间发布", "start": "2026-07-06 15:00", "end": "2026-07-07 01:00"},
+    ])
+
+    assert by_day["2026-07-06"] == [("09:00", "15:00")]
+    assert by_day["2026-07-07"] == [("09:00", "18:00")]
+
+
+@pytest.mark.parametrize("end", ["2026-07-06 23:59", "2026-07-07 00:00"])
+def test_find_free_slots_blocks_all_day_event(end):
+    by_day = _week_slots([{"summary": "休假", "start": "2026-07-06 00:00", "end": end}])
+
+    assert by_day["2026-07-06"] == []
+    assert by_day["2026-07-07"] == [("09:00", "18:00")]
+
+
+def test_find_free_slots_blocks_event_started_before_this_week():
+    by_day = _week_slots([
+        {"summary": "长途旅行", "start": "2026-07-03 08:00", "end": "2026-07-07 11:00"},
+    ])
+
+    assert by_day["2026-07-06"] == []
+    assert by_day["2026-07-07"] == [("11:00", "18:00")]
+
+
+def test_find_free_slots_skips_elapsed_time_today_only():
+    now = datetime(2026, 7, 6, 14, 2)
+
+    by_day = _week_slots([], now=now)
+
+    assert by_day["2026-07-06"] == [("14:05", "18:00")]
+    assert by_day["2026-07-07"] == [("09:00", "18:00")]
+    assert _week_slots([], now=datetime(2026, 7, 6, 8, 0))["2026-07-06"] == [("09:00", "18:00")]
+    assert _week_slots([], now=datetime(2026, 7, 6, 20, 0))["2026-07-06"] == []
+
+
+def test_schedule_command_does_not_offer_elapsed_time_today(monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 7, 6, 14, 0)
+
+    _patch_schedule_io(monkeypatch, [])
+    monkeypatch.setattr("nudge.commands.schedule.datetime", FixedDatetime)
+
+    result = CliRunner().invoke(cli, ["schedule", "--json"], prog_name="nudge")
+
+    assert result.exit_code == 0, result.output
+    first = json.loads(result.output)["slots"][0]
+    assert (first["date"], first["start"], first["end"]) == ("2026-07-06", "14:00", "17:00")
+
+
+def test_schedule_book_with_config_logs_action_in_configured_state_dir(monkeypatch, tmp_path):
+    import nudge.state as state
+
+    _patch_schedule_io(monkeypatch, [])
+    monkeypatch.delenv("NUDGE_STATE_DIR", raising=False)
+    default_dir = tmp_path / "default"
+    chosen_dir = tmp_path / "chosen"
+    for name, value in {
+        "STATE_DIR": default_dir,
+        "DB_PATH": default_dir / "nudge.db",
+        "LEGACY_JSON": default_dir / "state.json",
+        "_migrated": False,
+        "_schema_initialized_for": None,
+    }.items():
+        monkeypatch.setattr(state, name, value)
+    config = {**PUBLIC_CONFIG, "state": {"dir": str(chosen_dir)}}
+    monkeypatch.setattr("nudge.commands.schedule.load_config", lambda path=None: config)
+
+    result = CliRunner().invoke(
+        cli,
+        ["schedule", "--config", "other.toml", "--duration", "60", "--book", "--slot", "1", "--yes", "--json"],
+        prog_name="nudge",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (chosen_dir / "nudge.db").exists()
+    assert not (default_dir / "nudge.db").exists()
+    assert [item["type"] for item in state.get_actions()] == ["calendar_event"]

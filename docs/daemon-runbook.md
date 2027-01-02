@@ -44,6 +44,7 @@ nudge daemon recover --stale-minutes 30 --max-attempts 3
 
 - `attempts < max-attempts`：回到 `queued`，daemon 后续会重新执行。
 - `attempts >= max-attempts`：进入 `dead_letter`，必须人工确认后再重放。
+- 重新执行 `agent.apply` 时跳过已记录成功的 action，只做其余部分。中断时正在写入的那条报 `ACTION_OUTCOME_UNKNOWN`，命令记为 `failed`，按第 4 节检查。
 
 恢复后复查：
 
@@ -101,6 +102,8 @@ nudge daemon queue --status dead_letter --json
 ---
 
 ## 4. retry 前的幂等检查
+
+`retry` 会保留已成功的记录，只重做失败和结果不明（`ACTION_OUTCOME_UNKNOWN`）的 action。结果不明的那条先在 Apple 端查：已经存在就不要 retry，确认不存在再 retry。升级前就已入队执行过的命令没有逐条记录，retry 仍会整条重放。
 
 不同 action 类型的重复风险不同。重放前先看 `payload` 和 Apple 端实际状态：
 

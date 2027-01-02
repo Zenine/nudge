@@ -354,7 +354,7 @@ def get_events(
 set output to ""
 tell application "Calendar"
     tell calendar "{escape(calendar_name)}"
-        set evts to (every event whose start date >= startRef and start date <= endRef)
+        set evts to (every event whose start date <= endRef and (start date >= startRef or end date > startRef))
         repeat with e in evts
             set eSummary to summary of e
             set eStart to start date of e
@@ -381,7 +381,7 @@ set output to ""
 tell application "Calendar"
     repeat with cal in every calendar
         set calName to name of cal
-        set evts to (every event of cal whose start date >= startRef and start date <= endRef)
+        set evts to (every event of cal whose start date <= endRef and (start date >= startRef or end date > startRef))
         repeat with e in evts
             set eSummary to summary of e
             set eStart to start date of e

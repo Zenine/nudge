@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 2027-01-02 日程、睡眠提醒与后台队列修复
+
+- `nudge schedule`：跨天、跨午夜和全天日程占满所覆盖的每一天，当天已过去的时间不再列出；Calendar 的 AppleScript 备用查询同时取回查询开始前已开始的日程。
+- 睡眠提醒级联收窄到同一晚、同一列表：`nudge/sleep_reminders.py`；隔天补记按计划时间判断是哪一晚。
+- daemon 执行 `agent.apply` 时逐条记录结果（新表 `command_actions`），中断或 `daemon retry` 后跳过已成功的项；结果不明的报 `ACTION_OUTCOME_UNKNOWN`，不自动重建。
+- `mcp serve`、`schedule`、`trainer log` 和 `trainer plan --legacy-llm` 的 `--config` 现在同时切换状态库；此前这些命令的记录写在默认状态目录。
+- `nudge log done` 在 action 所属的提醒列表中查找 Apple 提醒，没有列表记录时才用默认列表。
+
 ### 2026-12-27 文档整理
 
 - 删除一次性发布预演计划与根目录文档审阅2份：`docs/`。

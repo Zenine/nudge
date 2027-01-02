@@ -31,6 +31,7 @@ from nudge.config import (
 )
 from nudge.errors import (
     ErrorReport,
+    action_outcome_unknown_report,
     agent_auth_misconfigured_report,
     agent_auth_required_report,
     agent_action_not_found_report,
@@ -51,8 +52,11 @@ from nudge.json_contract import (
 )
 from nudge.state import (
     STATE_DIR,
+    begin_command_action,
     complete_action,
     configure_state,
+    fail_command_action,
+    finish_command_action,
     get_action,
     log_action,
     partial_action,
@@ -246,8 +250,12 @@ def apply_agent_request(
     request: object,
     config: dict,
     dry_run_override: bool = False,
+    queue_request_id: str | None = None,
 ) -> tuple[dict, int]:
     """Apply one structured agent request and return a JSON payload plus exit code.
+
+    ``queue_request_id`` is set only by the daemon. It records progress per
+    action so a replayed command does not repeat writes that already happened.
 
     This is the shared engine used by both `nudge agent apply` and the MCP
     wrapper. It never writes to stdout/stderr and is therefore safe to call from
@@ -295,6 +303,7 @@ def apply_agent_request(
         normalized=normalized,
         apple_backends=apple_backends,
         dry_run=dry_run_override or normalized.dry_run,
+        queue_request_id=queue_request_id,
     )
 
 
@@ -663,6 +672,7 @@ def _apply_normalized_request(
     normalized: _NormalizedRequest,
     apple_backends,
     dry_run: bool,
+    queue_request_id: str | None = None,
 ) -> tuple[dict, int]:
     """Apply normalized actions and return a stable JSON payload plus exit code."""
     actions = normalized.actions
@@ -726,6 +736,18 @@ def _apply_normalized_request(
     statuses = {}
     for index, item in enumerate(actions, 1):
         executable = item["execute"]
+        if queue_request_id:
+            previous = begin_command_action(queue_request_id, index)
+            if previous and previous["status"] == "succeeded":
+                success += 1
+                statuses[index] = "succeeded"
+                executable["_external_id"] = previous["external_id"]
+                continue
+            if previous:
+                statuses[index] = "unknown"
+                failed_indices.append(index)
+                executable["_error"] = action_outcome_unknown_report(_summary(executable))
+                continue
         if execute_action(
             executable,
             alias_map={},
@@ -735,14 +757,20 @@ def _apply_normalized_request(
         ):
             success += 1
             statuses[index] = "succeeded"
-            log_action(
-                action_type=executable["type"],
-                summary=_summary(executable),
-                scheduled_at=_scheduled_at(executable),
-                external_id=executable.get("_external_id"),
-                reminder_list=executable.get("_reminder_list"),
-            )
+            record = {
+                "action_type": executable["type"],
+                "summary": _summary(executable),
+                "scheduled_at": _scheduled_at(executable),
+                "external_id": executable.get("_external_id"),
+                "reminder_list": executable.get("_reminder_list"),
+            }
+            if queue_request_id:
+                finish_command_action(queue_request_id, index, **record)
+            else:
+                log_action(**record)
         else:
+            if queue_request_id:
+                fail_command_action(queue_request_id, index)
             statuses[index] = "failed"
             failed_indices.append(index)
 

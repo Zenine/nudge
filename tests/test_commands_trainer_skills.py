@@ -583,3 +583,29 @@ def test_trainer_log_guides_for_skill_backed_actions(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     assert "nudge log done --metric effort=8" in result.output
     assert "nudge skills adapt" in result.output
+
+
+def _configured_state_calls(monkeypatch, trainer_cmd, config):
+    calls = []
+    monkeypatch.setattr(trainer_cmd, "load_config", lambda path=None: {**config, "loaded_from": path})
+    monkeypatch.setattr(trainer_cmd, "configure_state", lambda cfg=None: calls.append(cfg["loaded_from"]))
+    return calls
+
+
+def test_trainer_log_config_switches_state_dir(monkeypatch, tmp_path):
+    _state, trainer_cmd, _calendar = _wire_trainer_env(monkeypatch, tmp_path, _fitness_config())
+    calls = _configured_state_calls(monkeypatch, trainer_cmd, _fitness_config())
+
+    CliRunner().invoke(trainer_cmd.trainer_command, ["log", "跑步", "--config", "other.toml"])
+    CliRunner().invoke(trainer_cmd.trainer_command, ["log", "跑步"])
+
+    assert calls == ["other.toml"]
+
+
+def test_trainer_legacy_plan_config_switches_state_dir(monkeypatch, tmp_path):
+    _state, trainer_cmd, _calendar = _wire_trainer_env(monkeypatch, tmp_path, _fitness_config())
+    calls = _configured_state_calls(monkeypatch, trainer_cmd, {})
+
+    CliRunner().invoke(trainer_cmd.trainer_command, ["plan", "--legacy-llm", "--config", "other.toml"])
+
+    assert calls == ["other.toml"]

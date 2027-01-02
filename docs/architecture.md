@@ -197,7 +197,7 @@ flowchart TD
 - `agent apply` / MCP 写入接受可选 `request_id` 作为调用方 trace；直连路径不再按 `request_id` 做 replay 去重（历史机制已移除）。异步执行时，`daemon enqueue` 以 `request_id` 作为队列幂等键（`command_queue` 主键），避免重复入队。
 - dry-run 会返回 `dry_run_token`。真实写入时保留已批准 payload 和 token，可防止“预览后 payload 被替换”。
 - `[security.local_auth]` 默认关闭；启用后，`agent apply/status`、MCP `apply_apple_actions/report_action_status` 需要 `auth_token`，在 Apple 写入或状态更新前校验。
-- daemon queue 把 `agent.apply` 类请求写入 SQLite 队列，由 `nudge daemon run` claim、执行、记录成功/失败和 stale retry。队列仍依赖 `request_id` 幂等，不绕过 agent 安全契约。
+- daemon queue 把 `agent.apply` 类请求写入 SQLite 队列，由 `nudge daemon run` claim、执行、记录成功/失败和 stale retry。队列仍依赖 `request_id` 幂等，不绕过 agent 安全契约。每条 action 在写 Apple 前后各记录一次状态（`command_actions`，主键为 `request_id` + 序号），中断后重跑不重复已成功的写入；结果不明的那条转人工确认。
 
 文字版中转路径：
 
@@ -436,7 +436,7 @@ review weekly / dogfood weekly / adapt
 边界规则：
 
 - Calendar 只负责高层时间块、每日目标和关键安排；事件过去、被移动或被删除，都不能直接写成完成状态。
-- Reminders 适合细颗粒任务；`nudge reminders sync-completed` 可以按日期读取 Nudge 创建的 reminder completed 状态，作为 `done` 候选写回 SQLite。完成“关机流程 / 睡觉 / 上床 / 入睡”等睡眠终止型 reminder 后，同日晚于该时间的睡眠 reminder 会自动变为 `skipped_after_sleep`，表示已睡后作废，不计失败；在 `sync-completed --apply` 路径下，Nudge 会同时尝试把这些后续 Apple Reminders 标记完成，避免睡后继续响。
+- Reminders 适合细颗粒任务；`nudge reminders sync-completed` 可以按日期读取 Nudge 创建的 reminder completed 状态，作为 `done` 候选写回 SQLite。完成“关机流程 / 睡觉 / 上床 / 入睡”等睡眠终止型 reminder 后，同一晚、同一列表中晚于该时间的睡眠 reminder 会自动变为 `skipped_after_sleep`，表示已睡后作废，不计失败；在 `sync-completed --apply` 路径下，Nudge 会同时尝试把这些后续 Apple Reminders 标记完成，避免睡后继续响。
 - Clock / 通知只负责强触达，不保存完成结果。
 - Mail / briefing 负责批量拉回未反馈项和复盘问题，不作为紧急提醒渠道。
 - `report_action_status` 已接入 MCP / agent status 回写；它只写 Nudge 本地 action 状态与反馈，不读取 Calendar / Reminders / Mail 内容。`doctor_status` 只返回诊断状态和修复建议；Notes 除 `list_nudge_notes` 标题列表外不开放正文读取。
@@ -461,7 +461,7 @@ SQLite 是 Nudge runtime 的事实状态源，包含：
 - `plans` / `actions`：Skill/trainer/do/agent 生成的计划与动作。
 - `habit_logs`、`evaluations`、`chat_history`：习惯、评估和对话历史。
 - `health_imports`、`health_daily_summary`、`health_workouts`：健康导入摘要。
-- `command_queue`、`daemon_runs`：daemon 队列（`request_id` 幂等主键）与执行记录。
+- `command_queue`、`command_actions`、`daemon_runs`：daemon 队列（`request_id` 幂等主键）、逐条 action 进度与执行记录。
 - `state_migrations`：legacy JSON state 迁移状态。
 
 状态目录只由 `NUDGE_STATE_DIR` 或配置 `[state].dir` 决定；二者都缺失时，`STATE_DIR` 会退化为拒绝一切文件系统访问的占位路径，任何访问状态库的操作都 fail-closed 并以可读错误退出，禁止静默回退到源码树 `.nudge/`、XDG 或其它默认目录。不访问状态库的命令（如 `--help`、`docs audit`）不受影响。公开仓库不应包含本机 SQLite、legacy state、`config.toml`、API key/OAuth token、Apple Health 原始导出、真实日历/提醒/备忘录内容、个人计划或 app database snapshot。legacy JSON 迁移只在本机状态目录内进行，不应把旧状态文件纳入公开仓库。

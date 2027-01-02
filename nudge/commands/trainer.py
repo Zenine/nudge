@@ -115,6 +115,7 @@ def _fitness_to_strength_context(profile: dict, *, start_date: str | None = None
 def _legacy_llm_plan(dry_run: bool, config_path: str | None) -> None:
     """Legacy LLM weekly workout planner kept as an explicit escape hatch."""
     config = load_config(config_path)
+    configure_state(config)
     profile = get_user_profile(config)
     cal_map = get_calendar_map(config)
     workout_calendar = cal_map.get("workout", DEFAULT_CALENDAR_NAME)
@@ -346,6 +347,9 @@ def plan(dry_run, config_path, weeks, start_date_value, assume_yes, json_output,
 @click.option("--config", "-c", "config_path", default=None)
 def log(message, config_path):
     """Log workout completion (e.g., 'trainer log "跑了5公里，感觉不错"')."""
+    if config_path:
+        configure_state(load_config(config_path))
+
     # Find the most recent pending workout action
     actions = get_actions(status="created")
     workout_actions = [a for a in actions if a["type"] == "workout"]

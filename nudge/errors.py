@@ -309,6 +309,20 @@ def agent_action_not_found_report(action_id: str) -> ErrorReport:
     )
 
 
+def action_outcome_unknown_report(summary: str) -> ErrorReport:
+    """Build an actionable error for an action interrupted during its Apple write."""
+    return ErrorReport(
+        code="ACTION_OUTCOME_UNKNOWN",
+        title="上次执行中断，无法确认是否已写入",
+        detail=f"「{summary}」上次执行到一半时中断，Apple 端可能已经写入，本次没有重新创建。",
+        next_steps=(
+            "先在对应的 Apple app 里检查这一项是否已经存在。",
+            "已经存在：不要 retry，本命令的其他项已分别记录结果。",
+            "确认不存在：运行 `nudge daemon retry --request-id <request_id>`，只会补做未完成的项。",
+        ),
+    )
+
+
 def cli_input_error_report(raw_error: str) -> ErrorReport:
     """Build an actionable error for local CLI input/config preflight failures."""
     raw = str(raw_error or "").strip()

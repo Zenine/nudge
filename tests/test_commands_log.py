@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from click.testing import CliRunner
 
 from nudge.cli import cli
@@ -559,3 +560,39 @@ def test_log_feedback_uses_shared_schema(monkeypatch):
     assert feedback["channel"] == "cli.log"
     assert feedback["source"] == "nudge log"
     assert feedback["note"] == "读完了"
+
+
+@pytest.mark.parametrize(
+    ("action_list", "expected_list"),
+    [("家庭", "家庭"), ("  ", "日常"), (None, "日常")],
+)
+@pytest.mark.parametrize("external_id", ["nudge://reminder/r1", None])
+def test_log_done_looks_up_apple_reminder_in_its_own_list(monkeypatch, action_list, expected_list, external_id):
+    import nudge.commands.log as log
+
+    searched = []
+    monkeypatch.setattr(log, "load_config", lambda p=None: {"general": {"default_reminder_list": "日常"}})
+    monkeypatch.setattr(
+        log,
+        "complete_reminder_by_external_id",
+        lambda reminder_id, list_name: searched.append(list_name) or (False, "not found"),
+    )
+    monkeypatch.setattr(
+        log,
+        "complete_reminder",
+        lambda title, list_name, due_date=None: searched.append(list_name) or (True, "matched=1"),
+    )
+    action = {
+        "type": "reminder",
+        "summary": "喝水",
+        "scheduled_at": "2026-05-09 09:00",
+        "external_id": external_id,
+        "reminder_list": action_list,
+    }
+
+    result = log._sync_apple_reminder_completion(action, "done", dry_run=False)
+
+    assert result["ok"] is True
+    assert result["list"] == expected_list
+    assert set(searched) == {expected_list}
+    assert len(searched) == (2 if external_id else 1)
